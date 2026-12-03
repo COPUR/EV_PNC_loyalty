@@ -20,7 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
 
 class JdbcLoyaltyLedgerPersistenceTest {
@@ -31,7 +31,7 @@ class JdbcLoyaltyLedgerPersistenceTest {
         String dbName = "loyalty_ledger_" + UUID.randomUUID().toString().replace("-", "");
         String url = "jdbc:h2:mem:" + dbName
                 + ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1";
-        DataSource dataSource = new DriverManagerDataSource(url);
+        DataSource dataSource = new SingleConnectionDataSource(url, true);
         try (Connection connection = dataSource.getConnection()) {
             ScriptUtils.executeSqlScript(connection, new ClassPathResource(MIGRATION_PATH));
         }
