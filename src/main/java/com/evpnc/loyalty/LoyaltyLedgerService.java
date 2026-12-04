@@ -88,13 +88,7 @@ public class LoyaltyLedgerService {
             return 0;
         }
         synchronized (pq) {
-            long total = 0;
-            for (PointLot lot : pq) {
-                if (lot.expiresAt().isAfter(now)) {
-                    total += lot.remainingPoints();
-                }
-            }
-            return total;
+            return sumNonExpired(pq, now);
         }
     }
 
@@ -105,19 +99,7 @@ public class LoyaltyLedgerService {
             return 0;
         }
         synchronized (pq) {
-            long spent = 0;
-            while (spent < requestedPoints && !pq.isEmpty()) {
-                PointLot top = pq.poll();
-                if (!top.expiresAt().isAfter(now)) {
-                    continue; // skip expired lot
-                }
-                long take = Math.min(requestedPoints - spent, top.remainingPoints());
-                spent += take;
-                if (top.remainingPoints() > take) {
-                    pq.add(new PointLot(top.lotId(), top.remainingPoints() - take, top.expiresAt()));
-                }
-            }
-            return spent;
+            return redeemFromQueue(pq, requestedPoints, now);
         }
     }
 
@@ -144,8 +126,15 @@ public class LoyaltyLedgerService {
                 }
                 return existing;
             }
-            long spent = redeemEarliestExpiring(accountId, requestedPoints, now);
-            long remaining = balanceOf(accountId, now);
+            PriorityQueue<PointLot> pq = lotsByAccount.get(accountId);
+            long spent = 0;
+            long remaining = 0;
+            if (pq != null) {
+                synchronized (pq) {
+                    spent = redeemFromQueue(pq, requestedPoints, now);
+                    remaining = sumNonExpired(pq, now);
+                }
+            }
             return new RedemptionResult(
                     "rdm-" + UUID.randomUUID(),
                     accountId,
@@ -155,6 +144,32 @@ public class LoyaltyLedgerService {
                     remaining,
                     now);
         });
+    }
+
+    private long redeemFromQueue(PriorityQueue<PointLot> pq, long requestedPoints, Instant now) {
+        long spent = 0;
+        while (spent < requestedPoints && !pq.isEmpty()) {
+            PointLot top = pq.poll();
+            if (!top.expiresAt().isAfter(now)) {
+                continue; // skip expired lot
+            }
+            long take = Math.min(requestedPoints - spent, top.remainingPoints());
+            spent += take;
+            if (top.remainingPoints() > take) {
+                pq.add(new PointLot(top.lotId(), top.remainingPoints() - take, top.expiresAt()));
+            }
+        }
+        return spent;
+    }
+
+    private long sumNonExpired(PriorityQueue<PointLot> pq, Instant now) {
+        long total = 0;
+        for (PointLot lot : pq) {
+            if (lot.expiresAt().isAfter(now)) {
+                total += lot.remainingPoints();
+            }
+        }
+        return total;
     }
 
     public List<BonusOutboxEvent> outboxSnapshot() {
