@@ -1,0 +1,233 @@
+openapi: 3.1.0
+info:
+  title: EV_PNC Loyalty Ledger & Opt-In Profiling API
+  version: 1.0.0
+  description: >
+    Append-only loyalty ledger with earliest-expiring min-heap redemption and strict
+    L-02 / RC-GRT-002 fail-closed opt-in profiling gate. Uses opaque accountId and
+    driverRef identifiers only (zero PII).
+  license:
+    name: Apache-2.0
+servers:
+  - url: http://localhost:8080
+    description: Local development server
+paths:
+  /v1/loyalty/accounts/{accountId}/redemptions:
+    post:
+      operationId: redeemPoints
+      summary: Redeem points from earliest-expiring non-expired lots
+      description: >
+        Spends earliest-expiring non-expired point lots first. Requires a mandatory
+        Idempotency-Key header to guarantee at-most-once redemption semantics.
+      parameters:
+        - name: accountId
+          in: path
+          required: true
+          description: Opaque loyalty account identifier (zero PII).
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Client-supplied idempotency key for safe retries.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RedemptionRequest'
+      responses:
+        '200':
+          description: Redemption processed (or replayed idempotently).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RedemptionResponse'
+        '400':
+          description: Missing Idempotency-Key or invalid redemption request.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Idempotency-Key reused with a different payload.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /v1/loyalty/accounts/{accountId}/balance:
+    get:
+      operationId: getAccountBalance
+      summary: Get available non-expired loyalty points balance
+      parameters:
+        - name: accountId
+          in: path
+          required: true
+          description: Opaque loyalty account identifier (zero PII).
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+      responses:
+        '200':
+          description: Current non-expired loyalty balance.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BalanceResponse'
+        '400':
+          description: Invalid account identifier.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /v1/loyalty/profiles/{driverRef}/opt-in:
+    put:
+      operationId: setProfilingOptIn
+      summary: Set explicit customer profiling opt-in consent (L-02 fail-closed gate)
+      description: >
+        Updates the L-02 / RC-GRT-002 fail-closed profiling opt-in gate. Profiling
+        remains disabled unless optedIn is explicitly true; revoking clears stored
+        profile signal counts.
+      parameters:
+        - name: driverRef
+          in: path
+          required: true
+          description: Opaque pseudonymous driver reference (zero PII).
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OptInRequest'
+      responses:
+        '200':
+          description: Opt-in state updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OptInResponse'
+        '400':
+          description: Invalid request or missing explicit optedIn boolean.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+components:
+  schemas:
+    RedemptionRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - points
+      properties:
+        points:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Positive number of loyalty points to redeem.
+    RedemptionResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - redemptionId
+        - accountId
+        - idempotencyKey
+        - requestedPoints
+        - redeemedPoints
+        - remainingBalance
+        - occurredAt
+      properties:
+        redemptionId:
+          type: string
+        accountId:
+          type: string
+        idempotencyKey:
+          type: string
+        requestedPoints:
+          type: integer
+          format: int64
+        redeemedPoints:
+          type: integer
+          format: int64
+        remainingBalance:
+          type: integer
+          format: int64
+        occurredAt:
+          type: string
+          format: date-time
+    BalanceResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - accountId
+        - availablePoints
+        - asOf
+      properties:
+        accountId:
+          type: string
+        availablePoints:
+          type: integer
+          format: int64
+        asOf:
+          type: string
+          format: date-time
+    OptInRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - optedIn
+      properties:
+        optedIn:
+          type: boolean
+          description: Explicit opt-in flag; profiling is denied fail-closed when false.
+    OptInResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - driverRef
+        - optedIn
+        - profilingAllowed
+        - signalCount
+      properties:
+        driverRef:
+          type: string
+        optedIn:
+          type: boolean
+        profilingAllowed:
+          type: boolean
+        signalCount:
+          type: integer
+          format: int32
+    ProblemDetails:
+      type: object
+      additionalProperties: true
+      required:
+        - type
+        - title
+        - status
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+          format: int32
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string

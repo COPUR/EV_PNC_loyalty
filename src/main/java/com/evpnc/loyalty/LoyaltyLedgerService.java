@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.springframework.stereotype.Service;
@@ -17,9 +18,28 @@ import org.springframework.stereotype.Service;
 @Service
 public class LoyaltyLedgerService {
     public record PointLot(String lotId, long remainingPoints, Instant expiresAt) {}
+
     public record BonusOutboxEvent(String topic, String accountId, long earnedPoints, Instant occurredAt) {}
 
+    public record RedemptionResult(
+            String redemptionId,
+            String accountId,
+            String idempotencyKey,
+            long requestedPoints,
+            long redeemedPoints,
+            long remainingBalance,
+            Instant occurredAt) {}
+
+    public static final class IdempotencyConflictException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        public IdempotencyConflictException(String message) {
+            super(message);
+        }
+    }
+
     private final Map<String, PriorityQueue<PointLot>> lotsByAccount = new ConcurrentHashMap<>();
+    private final Map<String, RedemptionResult> idempotentRedemptions = new ConcurrentHashMap<>();
     private final Set<String> profilingOptInDrivers = ConcurrentHashMap.newKeySet();
     private final Map<String, Integer> profileTripsCount = new ConcurrentHashMap<>();
     private final List<BonusOutboxEvent> outbox = new CopyOnWriteArrayList<>();
@@ -31,6 +51,10 @@ public class LoyaltyLedgerService {
             profilingOptInDrivers.remove(driverRef);
             profileTripsCount.remove(driverRef);
         }
+    }
+
+    public boolean isProfilingOptedIn(String driverRef) {
+        return profilingOptInDrivers.contains(driverRef);
     }
 
     /** L-02 / RC-GRT-002: Only record customer-profile trip signals if driver explicitly opted in. */
@@ -50,9 +74,28 @@ public class LoyaltyLedgerService {
         if (points <= 0) {
             throw new IllegalArgumentException("Points must be positive");
         }
-        lotsByAccount.computeIfAbsent(accountId, k -> new PriorityQueue<>(Comparator.comparing(PointLot::expiresAt)))
-                .add(new PointLot(lotId, points, expiresAt));
+        PriorityQueue<PointLot> pq = lotsByAccount.computeIfAbsent(
+                accountId, k -> new PriorityQueue<>(Comparator.comparing(PointLot::expiresAt)));
+        synchronized (pq) {
+            pq.add(new PointLot(lotId, points, expiresAt));
+        }
         outbox.add(new BonusOutboxEvent("ev.loyalty.bonus-earned.v1", accountId, points, Instant.now()));
+    }
+
+    public long balanceOf(String accountId, Instant now) {
+        PriorityQueue<PointLot> pq = lotsByAccount.get(accountId);
+        if (pq == null) {
+            return 0;
+        }
+        synchronized (pq) {
+            long total = 0;
+            for (PointLot lot : pq) {
+                if (lot.expiresAt().isAfter(now)) {
+                    total += lot.remainingPoints();
+                }
+            }
+            return total;
+        }
     }
 
     /** Spends earliest-expiring non-expired point lots first (O(log n) min-heap). */
@@ -61,19 +104,57 @@ public class LoyaltyLedgerService {
         if (pq == null || requestedPoints <= 0) {
             return 0;
         }
-        long spent = 0;
-        while (spent < requestedPoints && !pq.isEmpty()) {
-            PointLot top = pq.poll();
-            if (!top.expiresAt().isAfter(now)) {
-                continue; // skip expired lot
+        synchronized (pq) {
+            long spent = 0;
+            while (spent < requestedPoints && !pq.isEmpty()) {
+                PointLot top = pq.poll();
+                if (!top.expiresAt().isAfter(now)) {
+                    continue; // skip expired lot
+                }
+                long take = Math.min(requestedPoints - spent, top.remainingPoints());
+                spent += take;
+                if (top.remainingPoints() > take) {
+                    pq.add(new PointLot(top.lotId(), top.remainingPoints() - take, top.expiresAt()));
+                }
             }
-            long take = Math.min(requestedPoints - spent, top.remainingPoints());
-            spent += take;
-            if (top.remainingPoints() > take) {
-                pq.add(new PointLot(top.lotId(), top.remainingPoints() - take, top.expiresAt()));
-            }
+            return spent;
         }
-        return spent;
+    }
+
+    public RedemptionResult redeemWithIdempotency(
+            String accountId,
+            String idempotencyKey,
+            long requestedPoints,
+            Instant now) {
+        if (accountId == null || accountId.isBlank()) {
+            throw new IllegalArgumentException("accountId must not be blank");
+        }
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            throw new IllegalArgumentException("Idempotency-Key must not be blank");
+        }
+        if (requestedPoints <= 0) {
+            throw new IllegalArgumentException("points must be positive");
+        }
+        String compositeKey = accountId + "\0" + idempotencyKey;
+        return idempotentRedemptions.compute(compositeKey, (key, existing) -> {
+            if (existing != null) {
+                if (existing.requestedPoints() != requestedPoints) {
+                    throw new IdempotencyConflictException(
+                            "Idempotency-Key already used with a different requestedPoints value");
+                }
+                return existing;
+            }
+            long spent = redeemEarliestExpiring(accountId, requestedPoints, now);
+            long remaining = balanceOf(accountId, now);
+            return new RedemptionResult(
+                    "rdm-" + UUID.randomUUID(),
+                    accountId,
+                    idempotencyKey,
+                    requestedPoints,
+                    spent,
+                    remaining,
+                    now);
+        });
     }
 
     public List<BonusOutboxEvent> outboxSnapshot() {

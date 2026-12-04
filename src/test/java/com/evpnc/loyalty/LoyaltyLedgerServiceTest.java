@@ -2,6 +2,7 @@ package com.evpnc.loyalty;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
@@ -30,5 +31,36 @@ class LoyaltyLedgerServiceTest {
         assertEquals(1, svc.profileSignalCount("drv-9"));
         svc.setProfilingOptIn("drv-9", false);
         assertEquals(0, svc.profileSignalCount("drv-9"));
+        assertFalse(svc.isProfilingOptedIn("drv-9"));
+    }
+
+    @Test
+    void validatesEarnRedeemBalanceAndIdempotencyEdgeCases() {
+        LoyaltyLedgerService svc = new LoyaltyLedgerService();
+        Instant now = Instant.parse("2026-12-04T10:00:00Z");
+
+        assertThrows(IllegalArgumentException.class, () -> svc.earnPoints("acc-2", "lot-0", 0, now));
+        assertEquals(0, svc.balanceOf("missing-acc", now));
+        assertEquals(0, svc.redeemEarliestExpiring("missing-acc", 10, now));
+        assertEquals(0, svc.redeemEarliestExpiring("acc-2", 0, now));
+
+        svc.earnPoints("acc-2", "lot-1", 150, now.plusSeconds(600));
+        assertEquals(150, svc.balanceOf("acc-2", now));
+
+        LoyaltyLedgerService.RedemptionResult first = svc.redeemWithIdempotency("acc-2", "k-1", 60, now);
+        assertEquals(60, first.redeemedPoints());
+        assertEquals(90, first.remainingBalance());
+
+        LoyaltyLedgerService.RedemptionResult replay = svc.redeemWithIdempotency("acc-2", "k-1", 60, now);
+        assertEquals(first.redemptionId(), replay.redemptionId());
+
+        assertThrows(LoyaltyLedgerService.IdempotencyConflictException.class,
+                () -> svc.redeemWithIdempotency("acc-2", "k-1", 70, now));
+        assertThrows(IllegalArgumentException.class,
+                () -> svc.redeemWithIdempotency("acc-2", " ", 10, now));
+        assertThrows(IllegalArgumentException.class,
+                () -> svc.redeemWithIdempotency(" ", "k-2", 10, now));
+        assertThrows(IllegalArgumentException.class,
+                () -> svc.redeemWithIdempotency("acc-2", "k-2", 0, now));
     }
 }
