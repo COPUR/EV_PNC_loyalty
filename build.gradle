@@ -1,5 +1,7 @@
 plugins {
     id 'java'
+    id 'checkstyle'
+    id 'jacoco'
     id 'org.springframework.boot' version '4.1.2'
     id 'io.spring.dependency-management' version '1.1.7'
 }
@@ -9,6 +11,7 @@ version = '0.1.0'
 description = 'EV_PNC Loyalty ledger and opt-in customer profile'
 
 java {
+    // ADR-0012 Rev 0.5 (accepted on EV_PNC_docs main): Java 26 + Spring Boot 4.1.2
     toolchain {
         languageVersion = JavaLanguageVersion.of(26)
     }
@@ -20,11 +23,55 @@ repositories {
 
 dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
     testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    // Emit Java 21 bytecode so artifacts also run on Dockerfile eclipse-temurin:25-jre-alpine
+    options.release.set(21)
+    options.compilerArgs.addAll(['-Xlint:all', '-Werror'])
+}
+
+checkstyle {
+    toolVersion = '10.26.1'
+    maxErrors = 0
+    maxWarnings = 0
+}
+
+jacoco {
+    toolVersion = '0.8.15'
+}
+
 tasks.named('test') {
     useJUnitPlatform()
+    finalizedBy tasks.named('jacocoTestReport')
+}
+
+tasks.named('jacocoTestReport') {
+    dependsOn tasks.named('test')
+    reports {
+        xml.required = true
+        html.required = true
+    }
+}
+
+tasks.named('jacocoTestCoverageVerification') {
+    dependsOn tasks.named('jacocoTestReport')
+    violationRules {
+        rule {
+            limit {
+                counter = 'LINE'
+                value = 'COVEREDRATIO'
+                minimum = 0.85
+            }
+        }
+    }
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('jacocoTestCoverageVerification')
 }
