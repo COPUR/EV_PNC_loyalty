@@ -1,12 +1,14 @@
 package com.evpnc.loyalty;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import java.time.Clock;
 import java.time.Instant;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -20,6 +22,7 @@ import org.springframework.web.bind.annotation.RestController;
  * Thin REST controller exposing OpenAPI v1 loyalty balance, idempotent redemption,
  * and L-02 fail-closed profiling opt-in endpoints over {@link LoyaltyLedgerService}.
  */
+@Validated
 @RestController
 @RequestMapping("/v1/loyalty")
 public class LoyaltyController {
@@ -79,10 +82,8 @@ public class LoyaltyController {
     }
 
     @GetMapping("/accounts/{accountId}/balance")
-    public ResponseEntity<BalanceResponse> getAccountBalance(@PathVariable("accountId") String accountId) {
-        if (accountId == null || accountId.isBlank()) {
-            throw new IllegalArgumentException("accountId must not be blank");
-        }
+    public ResponseEntity<BalanceResponse> getAccountBalance(
+            @PathVariable("accountId") @NotBlank(message = "accountId must not be blank") String accountId) {
         Instant now = clock.instant();
         long availablePoints = ledgerService.balanceOf(accountId, now);
         return ResponseEntity.ok(new BalanceResponse(accountId, availablePoints, now));
@@ -90,11 +91,8 @@ public class LoyaltyController {
 
     @PutMapping("/profiles/{driverRef}/opt-in")
     public ResponseEntity<OptInResponse> setProfilingOptIn(
-            @PathVariable("driverRef") String driverRef,
+            @PathVariable("driverRef") @NotBlank(message = "driverRef must not be blank") String driverRef,
             @Valid @RequestBody OptInRequest request) {
-        if (driverRef == null || driverRef.isBlank()) {
-            throw new IllegalArgumentException("driverRef must not be blank");
-        }
         boolean optedIn = Boolean.TRUE.equals(request.optedIn());
         ledgerService.setProfilingOptIn(driverRef, optedIn);
         return ResponseEntity.ok(new OptInResponse(

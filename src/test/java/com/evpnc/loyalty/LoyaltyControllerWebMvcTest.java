@@ -140,4 +140,21 @@ class LoyaltyControllerWebMvcTest {
                 .andExpect(jsonPath("$.profilingAllowed", is(false)))
                 .andExpect(jsonPath("$.signalCount", is(0)));
     }
+
+    @Test
+    void rejectsBlankPathIdentifiersWithRfc9457ValidationProblemDetails() throws Exception {
+        mockMvc.perform(get("/v1/loyalty/accounts/   /balance"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status", is(400)))
+                .andExpect(jsonPath("$.code", is("validation_error")));
+
+        mockMvc.perform(put("/v1/loyalty/profiles/   /opt-in")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"optedIn\":true}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status", is(400)))
+                .andExpect(jsonPath("$.code", is("validation_error")));
+    }
 }

@@ -1,5 +1,7 @@
 package com.evpnc.loyalty;
 
+import jakarta.validation.ConstraintViolation;
+import jakarta.validation.ConstraintViolationException;
 import java.net.URI;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
@@ -33,6 +35,20 @@ public class LoyaltyExceptionHandler {
     public ProblemDetail handleValidation(MethodArgumentNotValidException ex) {
         String detail = ex.getBindingResult().getFieldErrors().stream()
                 .map(err -> err.getField() + ": " + err.getDefaultMessage())
+                .findFirst()
+                .orElse("Request validation failed");
+        return problem(
+                HttpStatus.BAD_REQUEST,
+                "urn:evpnc:loyalty:validation-error",
+                "Validation failed",
+                detail,
+                "validation_error");
+    }
+
+    @ExceptionHandler(ConstraintViolationException.class)
+    public ProblemDetail handleConstraintViolation(ConstraintViolationException ex) {
+        String detail = ex.getConstraintViolations().stream()
+                .map(ConstraintViolation::getMessage)
                 .findFirst()
                 .orElse("Request validation failed");
         return problem(

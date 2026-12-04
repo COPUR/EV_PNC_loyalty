@@ -11,6 +11,7 @@ version = '0.1.0'
 description = 'EV_PNC Loyalty ledger and opt-in customer profile'
 
 java {
+    // ADR-0012 Rev 0.5 (accepted on EV_PNC_docs main): Java 26 + Spring Boot 4.1.2
     toolchain {
         languageVersion = JavaLanguageVersion.of(26)
     }
@@ -30,6 +31,7 @@ dependencies {
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
+    // Emit Java 21 bytecode so artifacts also run on Dockerfile eclipse-temurin:25-jre-alpine
     options.release.set(21)
     options.compilerArgs.addAll(['-Xlint:all', '-Werror'])
 }

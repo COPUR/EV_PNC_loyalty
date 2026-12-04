@@ -5,7 +5,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 class LoyaltyLedgerServiceTest {
@@ -62,5 +66,61 @@ class LoyaltyLedgerServiceTest {
                 () -> svc.redeemWithIdempotency(" ", "k-2", 10, now));
         assertThrows(IllegalArgumentException.class,
                 () -> svc.redeemWithIdempotency("acc-2", "k-2", 0, now));
+    }
+
+    @Test
+    void auditsRedemptionsInOutboxAndBoundsIdempotencyAndOutboxCapacity() {
+        AtomicReference<Instant> clockNow = new AtomicReference<>(Instant.parse("2026-12-04T10:00:00Z"));
+        Clock mutableClock = new Clock() {
+            @Override
+            public ZoneOffset getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(java.time.ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return clockNow.get();
+            }
+        };
+
+        LoyaltyLedgerService svc = new LoyaltyLedgerService(
+                mutableClock,
+                Duration.ofMinutes(10),
+                2,
+                3
+        );
+
+        svc.earnPoints("acc-3", "lot-1", 500, clockNow.get().plusSeconds(3600));
+        assertEquals(1, svc.outboxSnapshot().size());
+        assertEquals(clockNow.get(), svc.outboxSnapshot().get(0).occurredAt());
+
+        LoyaltyLedgerService.RedemptionResult r1 = svc.redeemWithIdempotency("acc-3", "k-1", 50, clockNow.get());
+        assertEquals(50, r1.redeemedPoints());
+        assertEquals(2, svc.outboxSnapshot().size());
+        assertEquals("ev.loyalty.bonus-redeemed.v1", svc.outboxSnapshot().get(1).topic());
+        assertEquals(-50, svc.outboxSnapshot().get(1).earnedPoints());
+
+        // Idempotent replay must not emit a duplicate outbox audit event
+        LoyaltyLedgerService.RedemptionResult r1Replay =
+                svc.redeemWithIdempotency("acc-3", "k-1", 50, clockNow.get());
+        assertEquals(r1.redemptionId(), r1Replay.redemptionId());
+        assertEquals(2, svc.outboxSnapshot().size());
+
+        // Fill capacity (2) and outbox (max 3 -> oldest evicted on 4th event)
+        svc.redeemWithIdempotency("acc-3", "k-2", 25, clockNow.get());
+        svc.redeemWithIdempotency("acc-3", "k-3", 25, clockNow.get());
+        assertEquals(3, svc.outboxSnapshot().size());
+        assertEquals("ev.loyalty.bonus-redeemed.v1", svc.outboxSnapshot().get(0).topic());
+
+        // After TTL expires, k-1 is evicted and re-executing generates a fresh redemptionId
+        Instant afterTtl = clockNow.get().plus(Duration.ofMinutes(11));
+        LoyaltyLedgerService.RedemptionResult r1AfterTtl =
+                svc.redeemWithIdempotency("acc-3", "k-1", 50, afterTtl);
+        assertFalse(r1.redemptionId().equals(r1AfterTtl.redemptionId()));
     }
 }
